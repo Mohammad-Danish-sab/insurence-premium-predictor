@@ -8,6 +8,11 @@ from app.middleware.auth_middleware import get_current_user
 from app.middleware.rate_limiter import limiter
 from fastapi import Request
 import io
+from uuid import UUID
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+from app.database import get_db
+from app.models.sql_models import Prediction
 
 router = APIRouter()
 
@@ -16,10 +21,11 @@ router = APIRouter()
 async def predict_premium(
     request: Request,
     data: InsuranceInput,
-    current_user: dict = Depends(get_current_user)
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ):
     try:
-        result = await run_prediction(data, user_id=current_user["id"])
+        result = await run_prediction(data, user_id=current_user["id"], db=db)
         return result
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -28,10 +34,11 @@ async def predict_premium(
 @limiter.limit("5/minute")
 async def predict_guest(
     request: Request,
-    data: InsuranceInput
+    data: InsuranceInput,
+    db: AsyncSession = Depends(get_db),
 ):
     try:
-        result = await run_prediction(data, user_id=None)
+        result = await run_prediction(data, user_id=None, db=db)
         return result
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -41,7 +48,8 @@ async def predict_guest(
 async def what_if_simulator(
      request: Request,
     current: InsuranceInput,
-    current_user: dict = Depends(get_current_user)
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ):
     try:
         # Current scenario
@@ -85,27 +93,27 @@ async def what_if_simulator(
 @router.get("/report/{prediction_id}")
 async def download_report(
     prediction_id: str,
-    current_user: dict = Depends(get_current_user)  # ← reads from header
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ):
-    from app.database import get_db
-    from bson import ObjectId
-
-    db = get_db()
-
     # Fetch prediction
     try:
-        prediction = await db.predictions.find_one({
-            "_id":     ObjectId(prediction_id),
-            "user_id": current_user["id"]
-        })
-    except Exception:
+        uid = UUID(prediction_id)
+    except (TypeError, ValueError):
         raise HTTPException(status_code=400, detail="Invalid prediction ID")
+    result = await db.execute(
+        select(Prediction).where(
+            Prediction.id == uid,
+            Prediction.user_id == UUID(current_user["id"]),
+        )
+    )
+    prediction = result.scalar_one_or_none()
 
     if not prediction:
         raise HTTPException(status_code=404, detail="Prediction not found")
 
     # Fetch user
-    user = await get_user_by_id(current_user["id"])
+    user = await get_user_by_id(db, current_user["id"])
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
 
@@ -113,8 +121,8 @@ async def download_report(
     try:
         pdf_bytes = generate_pdf_report(
             user=user,
-            input_data=prediction["input"],
-            result=prediction["result"]
+            input_data=prediction.input,
+            result=prediction.result
         )
     except Exception as e:
         raise HTTPException(

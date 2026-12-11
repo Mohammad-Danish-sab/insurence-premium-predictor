@@ -1,6 +1,8 @@
 from app.models.prediction import InsuranceInput, PredictionResponse, PredictionInDB
-from app.database import get_db
 from datetime import datetime
+from uuid import UUID
+from sqlalchemy.ext.asyncio import AsyncSession
+from app.models.sql_models import Prediction
 
 
 # CORE PREMIUM CALCULATION (Rule-Based)
@@ -171,7 +173,7 @@ def get_recommendation(data: InsuranceInput, risk_score: int) -> str:
 
 # MAIN SERVICE FUNCTION
 
-async def run_prediction(data: InsuranceInput, user_id: str = None) -> dict:
+async def run_prediction(data: InsuranceInput, user_id: str = None, db: AsyncSession = None) -> dict:
 
     # Calculate premium + factors
     premium, top_factors = calculate_premium(data)
@@ -202,15 +204,24 @@ async def run_prediction(data: InsuranceInput, user_id: str = None) -> dict:
         "timestamp":         datetime.utcnow().isoformat()
     }
 
-    # Save to MongoDB if user is logged in
-    if user_id:
-        db = get_db()
-        prediction_doc = PredictionInDB(
-            user_id=user_id,
-            input=data.dict(),
-            result=result
+    # Save only authenticated predictions.
+    if user_id and db is not None:
+        prediction_doc = Prediction(
+            user_id=UUID(user_id),
+            age=data.age,
+            sex=data.sex,
+            bmi=data.bmi,
+            children=data.children,
+            smoker=data.smoker,
+            region=data.region,
+            insurance_type=data.insurance_type,
+            input=data.model_dump(),
+            result=result,
+            predicted_premium=premium,
+            risk_score=risk_score,
         )
-        await db.predictions.insert_one(prediction_doc.dict())
+        db.add(prediction_doc)
+        await db.commit()
 
     return result
 

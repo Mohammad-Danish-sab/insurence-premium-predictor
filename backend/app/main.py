@@ -6,7 +6,15 @@ from slowapi.errors import RateLimitExceeded
 from contextlib import asynccontextmanager
 from app.config import settings
 from app.middleware.rate_limiter import limiter, rate_limit_exceeded_handler
-
+from app.routes.admin import router as admin_router
+from app.routes.blogs import router as blog_router
+from app.routes.contacts import router as contact_router
+from app.routes.activity_logs import router as activity_router
+from app.routes.model_monitor import router as monitor_router
+from app.routes.blogs import router as blog_router
+from app.routes.analytics import router as analytics_router
+from sqlalchemy import text
+from app.database import engine
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -61,17 +69,17 @@ app.add_middleware(
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, rate_limit_exceeded_handler)
 
-# # Connect to MongoDB on startup
-# @app.on_event("startup")
-# async def startup():
-#     await connect_db()
-
 # Register routes
 app.include_router(auth.router,    prefix="/api/auth",    tags=["Auth"])
 app.include_router(predict.router, prefix="/api/predict", tags=["Prediction"])
 app.include_router(history.router, prefix="/api/history", tags=["History"])
 app.include_router(admin.router,   prefix="/api/admin",   tags=["Admin"])
-
+app.include_router(blog_router, prefix="/api", tags=["Blogs"])
+app.include_router(contact_router, prefix="/api", tags=["Contacts"])
+app.include_router(activity_router, prefix="/api", tags=["Activity Logs"])
+app.include_router(monitor_router, prefix="/api", tags=["Model Monitor"])
+app.include_router(analytics_router, prefix="/api", tags=["Analytics"])
+app.include_router(blog_router)
 @app.get("/", tags=[" Root"])
 async def root():
     return {
@@ -84,4 +92,9 @@ async def root():
 
 @app.get("/health", tags=["Root"])
 async def health_check():
-    return {"status": "healthy"}
+    try:
+        async with engine.connect() as connection:
+            await connection.execute(text("SELECT 1"))
+        return {"status": "healthy", "database": "connected"}
+    except Exception as exc:
+        return {"status": "degraded", "database": "unavailable", "detail": str(exc)}

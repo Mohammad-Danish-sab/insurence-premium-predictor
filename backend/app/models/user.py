@@ -77,7 +77,7 @@ class TokenResponse(BaseModel):
     user:          UserResponse
 
 
-# DATABASE SCHEMA (stored in MongoDB)
+# DATABASE SCHEMA (stored in PostgreSQL)
 
 class UserInDB(BaseModel):
     full_name:      str
