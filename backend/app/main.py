@@ -28,13 +28,29 @@ origins = [
     "http://127.0.0.1:5173",
     "http://127.0.0.1:3000",
     "https://insurence-premium-predictor.vercel.app",
-
 ]
+
+if settings.CORS_ORIGINS:
+    origins.extend(
+        origin.strip()
+        for origin in settings.CORS_ORIGINS.split(",")
+        if origin.strip()
+    )
+
+origins = list(dict.fromkeys(origins))
+
+# Vercel creates a different deployment URL for each git preview.
+# Restrict previews to this project's Vercel team scope.
+vercel_preview_regex = (
+    r"https://insurence-premium-pred(?:-[a-z0-9-]+)?"
+    r"-mohammad-danish-sabs-projects\.vercel\.app"
+)
 
 # CORS for React frontend
 app.add_middleware(
     CORSMiddleware,
     allow_origins=origins,
+    allow_origin_regex=vercel_preview_regex,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
