@@ -1,350 +1,156 @@
-from passlib.context import CryptContext
-from jose import jwt
-from datetime import datetime, timedelta
-from bson import ObjectId
+from datetime import datetime, timedelta, timezone
+from uuid import UUID
 
+from jose import jwt
+from passlib.context import CryptContext
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.config import settings
+from app.models.sql_models import User
+from app.models.user import ChangePassword, UserLogin, UserSignup, UserUpdateProfile
 from app.utils.activity_logger import create_activity_log
 
-from app.models.user import (
-    UserSignup,
-    UserLogin,
-    UserUpdateProfile,
-    ChangePassword,
-    UserInDB
-)
 
-from app.database import get_db
-from app.config import settings
+pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
-
-pwd_context = CryptContext(
-    schemes=["bcrypt"],
-    deprecated="auto"
-)
-
-
-# =========================
-# PASSWORD FUNCTIONS
-# =========================
 
 def hash_password(password: str) -> str:
     return pwd_context.hash(password)
 
 
-def verify_password(
-    plain_password: str,
-    hashed_password: str
-) -> bool:
-    return pwd_context.verify(
-        plain_password,
-        hashed_password
-    )
+def verify_password(plain_password: str, hashed_password: str) -> bool:
+    return pwd_context.verify(plain_password, hashed_password)
 
 
-# =========================
-# JWT TOKEN
-# =========================
-
-def create_access_token(data: dict):
-
+def create_access_token(data: dict) -> str:
     payload = data.copy()
-
-    expire = datetime.utcnow() + timedelta(
+    payload["exp"] = datetime.now(timezone.utc) + timedelta(
         minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES
     )
-
-    payload.update({
-        "exp": expire
-    })
-
-    token = jwt.encode(
-        payload,
-        settings.SECRET_KEY,
-        algorithm=settings.ALGORITHM
-    )
-
-    return token
+    return jwt.encode(payload, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
 
 
-# =========================
-# FORMAT USER
-# =========================
-
-def format_user(user):
-
+def format_user(user: User) -> dict:
     return {
-        "id": str(user["_id"]),
-        "full_name": user.get("full_name"),
-        "email": user.get("email"),
-        "phone": user.get("phone"),
-        "role": user.get("role", "user"),
-        "avatar_url": user.get("avatar_url"),
-        "created_at": user.get("created_at"),
-        "last_login": user.get("last_login"),
-        "is_active": user.get("is_active", True)
-    }
-
-
-# =========================
-# CREATE USER
-# =========================
-
-async def create_user(user: UserSignup):
-
-    db = get_db()
-
-    existing_user = await db.users.find_one({
-        "email": user.email
-    })
-
-    if existing_user:
-        raise ValueError("Email already registered")
-
-    user_data = {
+        "id": str(user.id),
         "full_name": user.full_name,
         "email": user.email,
         "phone": user.phone,
-        "hashed_password": hash_password(user.password),
-        "role": getattr(user, "role", "user"),
-        "avatar_url": "",
-        "is_active": True,
-        "created_at": datetime.utcnow(),
-        "updated_at": datetime.utcnow(),
-        "last_login": None
+        "role": user.role,
+        "avatar_url": user.avatar_url,
+        "created_at": user.created_at,
+        "last_login": user.last_login,
+        "is_active": user.is_active,
+        "is_blocked": user.is_blocked,
     }
 
-    result = await db.users.insert_one(user_data)
 
-    inserted_user = await db.users.find_one({
-        "_id": result.inserted_id
-    })
+async def create_user(db: AsyncSession, user: UserSignup) -> dict:
+    result = await db.execute(select(User).where(User.email == str(user.email)))
+    if result.scalar_one_or_none():
+        raise ValueError("Email already registered")
 
-    token = create_access_token({
-        "sub": str(result.inserted_id),
-        "role": inserted_user["role"]
-    })
-
-    # =========================
-    # ACTIVITY LOG
-    # =========================
-    await create_activity_log(
-        action="New User Registered",
-        user_email=inserted_user["email"],
-        role=inserted_user["role"]
+    role = user.role.value if hasattr(user.role, "value") else str(user.role)
+    db_user = User(
+        full_name=user.full_name,
+        email=str(user.email),
+        phone=user.phone,
+        hashed_password=hash_password(user.password),
+        role=role,
+        avatar_url="",
+        is_active=True,
+        is_blocked=False,
     )
+    db.add(db_user)
+    await db.commit()
+    await db.refresh(db_user)
+
+    token = create_access_token({"sub": str(db_user.id), "role": db_user.role})
+    await create_activity_log(db, "New User Registered", db_user.email, db_user.role)
+    await db.commit()
 
     return {
         "message": "User registered successfully",
         "access_token": token,
         "token_type": "bearer",
         "expires_in": settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
-        "user": format_user(inserted_user)
+        "user": format_user(db_user),
     }
 
 
-# =========================
-# LOGIN USER
-# =========================
-
-async def login_user(user: UserLogin):
-
-    db = get_db()
-
-    db_user = await db.users.find_one({
-        "email": user.email
-    })
-
+async def login_user(db: AsyncSession, user: UserLogin) -> dict | None:
+    result = await db.execute(select(User).where(User.email == str(user.email)))
+    db_user = result.scalar_one_or_none()
     if not db_user:
         return None
-
-    if "hashed_password" not in db_user:
-        raise ValueError(
-            "Password not found for this account"
-        )
-
-    valid_password = verify_password(
-        user.password,
-        db_user["hashed_password"]
-    )
-
-    if not valid_password:
+    if not verify_password(user.password, db_user.hashed_password):
         return None
+    if db_user.is_blocked:
+        raise ValueError("Your account has been blocked")
+    if not db_user.is_active:
+        raise ValueError("Account is deactivated")
 
-    if not db_user.get("is_active", True):
-        raise ValueError(
-            "Account is deactivated"
-        )
+    db_user.last_login = datetime.now(timezone.utc)
+    await db.commit()
+    await db.refresh(db_user)
 
-    # Update last login
-    await db.users.update_one(
-        {"_id": db_user["_id"]},
-        {
-            "$set": {
-                "last_login": datetime.utcnow()
-            }
-        }
-    )
-
-    token = create_access_token({
-        "sub": str(db_user["_id"]),
-        "role": db_user.get("role", "user")
-    })
-
-    # =========================
-    # ACTIVITY LOG
-    # =========================
-    await create_activity_log(
-        action="User Logged In",
-        user_email=db_user["email"],
-        role=db_user.get("role", "user")
-    )
+    token = create_access_token({"sub": str(db_user.id), "role": db_user.role})
+    await create_activity_log(db, "User Logged In", db_user.email, db_user.role)
+    await db.commit()
 
     return {
         "message": "Login successful",
         "access_token": token,
         "token_type": "bearer",
         "expires_in": settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
-        "user": format_user(db_user)
+        "user": format_user(db_user),
     }
 
 
-# =========================
-# GET USER BY ID
-# =========================
-
-async def get_user_by_id(user_id: str):
-
-    db = get_db()
-
-    user = await db.users.find_one({
-        "_id": ObjectId(user_id)
-    })
-
-    if not user:
+async def get_user_by_id(db: AsyncSession, user_id: str) -> dict | None:
+    try:
+        uid = UUID(user_id)
+    except (TypeError, ValueError):
         return None
-
-    return format_user(user)
-
-
-# =========================
-# UPDATE PROFILE
-# =========================
-
-async def update_profile(
-    user_id: str,
-    data: UserUpdateProfile
-):
-
-    db = get_db()
-
-    update_fields = {
-        k: v
-        for k, v in data.dict().items()
-        if v is not None
-    }
-
-    if update_fields:
-
-        update_fields["updated_at"] = datetime.utcnow()
-
-        await db.users.update_one(
-            {"_id": ObjectId(user_id)},
-            {"$set": update_fields}
-        )
-
-        user = await db.users.find_one({
-            "_id": ObjectId(user_id)
-        })
-
-        # =========================
-        # ACTIVITY LOG
-        # =========================
-        await create_activity_log(
-            action="Profile Updated",
-            user_email=user["email"],
-            role=user.get("role", "user")
-        )
-
-    updated_user = await db.users.find_one({
-        "_id": ObjectId(user_id)
-    })
-
-    return format_user(updated_user)
+    result = await db.execute(select(User).where(User.id == uid))
+    user = result.scalar_one_or_none()
+    return format_user(user) if user else None
 
 
-# =========================
-# CHANGE PASSWORD
-# =========================
-
-async def change_password(
-    user_id: str,
-    data: ChangePassword
-):
-
-    db = get_db()
-
-    user = await db.users.find_one({
-        "_id": ObjectId(user_id)
-    })
-
+async def update_profile(db: AsyncSession, user_id: str, data: UserUpdateProfile) -> dict:
+    uid = UUID(user_id)
+    result = await db.execute(select(User).where(User.id == uid))
+    user = result.scalar_one_or_none()
     if not user:
         raise ValueError("User not found")
 
-    valid_password = verify_password(
-        data.old_password,
-        user["hashed_password"]
-    )
-
-    if not valid_password:
-        raise ValueError(
-            "Old password is incorrect"
-        )
-
-    new_hashed_password = hash_password(
-        data.new_password
-    )
-
-    await db.users.update_one(
-        {"_id": ObjectId(user_id)},
-        {
-            "$set": {
-                "hashed_password": new_hashed_password,
-                "updated_at": datetime.utcnow()
-            }
-        }
-    )
-
-    # =========================
-    # ACTIVITY LOG
-    # =========================
-    await create_activity_log(
-        action="Password Changed",
-        user_email=user["email"],
-        role=user.get("role", "user")
-    )
+    update_fields = data.model_dump(exclude_none=True)
+    if update_fields:
+        for key, value in update_fields.items():
+            setattr(user, key, value)
+        await db.commit()
+        await db.refresh(user)
+        await create_activity_log(db, "Profile Updated", user.email, user.role)
+        await db.commit()
+    return format_user(user)
 
 
-# =========================
-# GET ALL USERS
-# =========================
+async def change_password(db: AsyncSession, user_id: str, data: ChangePassword) -> None:
+    uid = UUID(user_id)
+    result = await db.execute(select(User).where(User.id == uid))
+    user = result.scalar_one_or_none()
+    if not user:
+        raise ValueError("User not found")
+    if not verify_password(data.old_password, user.hashed_password):
+        raise ValueError("Old password is incorrect")
 
-async def get_all_users(
-    skip: int = 0,
-    limit: int = 20
-):
+    user.hashed_password = hash_password(data.new_password)
+    await db.commit()
+    await create_activity_log(db, "Password Changed", user.email, user.role)
+    await db.commit()
 
-    db = get_db()
 
-    cursor = db.users.find(
-        {},
-        {
-            "hashed_password": 0
-        }
-    ).skip(skip).limit(limit)
-
-    users = []
-
-    async for user in cursor:
-        users.append(format_user(user))
-
-    return users
+async def get_all_users(db: AsyncSession, skip: int = 0, limit: int = 20) -> list[dict]:
+    result = await db.execute(select(User).order_by(User.created_at.desc()).offset(skip).limit(limit))
+    return [format_user(user) for user in result.scalars().all()]

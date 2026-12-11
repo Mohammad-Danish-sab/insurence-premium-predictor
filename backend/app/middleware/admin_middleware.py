@@ -1,9 +1,7 @@
 from fastapi import HTTPException, Depends
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from jose import jwt, JWTError
-
-SECRET_KEY = "SUPER_SECRET_KEY"
-ALGORITHM = "HS256"
+from app.config import settings
 
 security = HTTPBearer()
 
@@ -17,8 +15,8 @@ async def admin_required(
     try:
         payload = jwt.decode(
             token,
-            SECRET_KEY,
-            algorithms=[ALGORITHM]
+            settings.SECRET_KEY,
+            algorithms=[settings.ALGORITHM]
         )
 
         role = payload.get("role")

@@ -1,5 +1,8 @@
 from fastapi import APIRouter, Depends, HTTPException
-from bson import ObjectId
+from uuid import UUID
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+from app.models.sql_models import Contact
 
 from app.database import get_db
 
@@ -13,43 +16,39 @@ router = APIRouter()
 
 @router.post("/contact")
 async def create_contact_message(
-    contact: ContactCreate
+    contact: ContactCreate,
+    db: AsyncSession = Depends(get_db),
 ):
-
-    db = get_db()
-
-    new_contact = contact_structure(contact)
-
-    result = await db.contacts.insert_one(
-        new_contact
+    new_contact = Contact(
+        name=contact.name,
+        email=str(contact.email),
+        subject=contact.subject,
+        message=contact.message,
+        status="pending",
     )
+    db.add(new_contact)
+    await db.commit()
+    await db.refresh(new_contact)
 
     return {
 
         "message": "Message sent successfully",
 
-        "contact_id": str(result.inserted_id)
+        "contact_id": str(new_contact.id)
     }
 
 @router.get("/admin/contacts")
 async def get_all_contacts(
-    _: dict = Depends(admin_required)
+    _: dict = Depends(admin_required),
+    db: AsyncSession = Depends(get_db),
 ):
-
-    db = get_db()
-
-    cursor = db.contacts.find().sort(
-        "created_at",
-        -1
-    )
-
-    contacts = []
-
-    async for contact in cursor:
-
-        contact["_id"] = str(contact["_id"])
-
-        contacts.append(contact)
+    result = await db.execute(select(Contact).order_by(Contact.created_at.desc()))
+    contacts = [
+        {"_id": str(contact.id), "name": contact.name, "email": contact.email,
+         "subject": contact.subject, "message": contact.message, "status": contact.status,
+         "created_at": contact.created_at}
+        for contact in result.scalars().all()
+    ]
 
     return {
         "contacts": contacts
@@ -57,78 +56,41 @@ async def get_all_contacts(
 
 @router.put("/admin/contacts/{contact_id}")
 async def mark_contact_resolved(
-
     contact_id: str,
-
-    _: dict = Depends(admin_required)
+    _: dict = Depends(admin_required),
+    db: AsyncSession = Depends(get_db),
 ):
-
-    db = get_db()
-
     try:
-
-        result = await db.contacts.update_one(
-            {
-                "_id": ObjectId(contact_id)
-            },
-            {
-                "$set": {
-                    "status": "resolved"
-                }
-            }
-        )
-
-        if result.matched_count == 0:
-
+        uid = UUID(contact_id)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="Invalid contact ID")
+    contact = (await db.execute(select(Contact).where(Contact.id == uid))).scalar_one_or_none()
+    if not contact:
             raise HTTPException(
                 status_code=404,
                 detail="Contact not found"
             )
-
-        return {
-            "message": "Contact marked resolved"
-        }
-
-    except Exception:
-
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid contact ID"
-        )
+    contact.status = "resolved"
+    await db.commit()
+    return {"message": "Contact marked resolved"}
     
 
 @router.delete("/admin/contacts/{contact_id}")
 async def delete_contact(
-
     contact_id: str,
-
-    _: dict = Depends(admin_required)
+    _: dict = Depends(admin_required),
+    db: AsyncSession = Depends(get_db),
 ):
-
-    db = get_db()
-
     try:
-
-        result = await db.contacts.delete_one(
-            {
-                "_id": ObjectId(contact_id)
-            }
-        )
-
-        if result.deleted_count == 0:
-
+        uid = UUID(contact_id)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="Invalid contact ID")
+    contact = (await db.execute(select(Contact).where(Contact.id == uid))).scalar_one_or_none()
+    if not contact:
             raise HTTPException(
                 status_code=404,
                 detail="Contact not found"
             )
-
-        return {
-            "message": "Contact deleted successfully"
-        }
-
-    except Exception:
-
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid contact ID"
-        )
+    await db.delete(contact)
+    await db.commit()
+    return {"message": "Contact deleted successfully"}

@@ -41,11 +41,9 @@ const handleSubmit = async (e) => {
 
     console.log(response.data);
 
-    // SAVE TOKEN
-    localStorage.setItem("token", response.data.access_token);
+ localStorage.setItem("token", response.data.access_token);
 
-    // SAVE USER
-    localStorage.setItem("user", JSON.stringify(response.data.user));
+ localStorage.setItem("user", JSON.stringify(response.data.user));
 
     // SAVE ROLE
     localStorage.setItem("role", response.data.user.role);
@@ -72,7 +70,7 @@ const handleSubmit = async (e) => {
 
       <div
         className="hidden lg:flex lg:w-1/2
-                   bg-gradient-to-br
+                   bg-linear-to-br
                    from-[#1E3A5F]
                    via-[#2E86AB]
                    to-[#1E3A5F]

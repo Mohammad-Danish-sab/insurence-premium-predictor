@@ -1,11 +1,13 @@
 from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
 from jose import jwt, JWTError, ExpiredSignatureError
-from bson import ObjectId
-from bson.errors import InvalidId
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+from uuid import UUID
 
 from app.config import settings
 from app.database import get_db
+from app.models.sql_models import User
 
 
 # =========================
@@ -20,7 +22,6 @@ oauth2_scheme = OAuth2PasswordBearer(
 # =========================
 # Decode JWT Token
 # =========================
-
 def decode_token(token: str):
 
     try:
@@ -32,68 +33,47 @@ def decode_token(token: str):
         )
 
         user_id = payload.get("sub")
-        role = payload.get("role", "user")
+
+        role = payload.get("role")
 
         if not user_id:
 
             raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid token payload",
-                headers={
-                    "WWW-Authenticate": "Bearer"
-                }
+                status_code=401,
+                detail="Invalid token"
             )
+
+        try:
+            UUID(str(user_id))
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=401, detail="Invalid user id")
 
         return {
             "id": user_id,
             "role": role
         }
 
-    except ExpiredSignatureError:
-
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Token expired",
-            headers={
-                "WWW-Authenticate": "Bearer"
-            }
-        )
-
     except JWTError:
 
         raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid token",
-            headers={
-                "WWW-Authenticate": "Bearer"
-            }
+            status_code=401,
+            detail="Token expired or invalid"
         )
-
 
 # =========================
 # Get Current User
 # =========================
 
 async def get_current_user(
-    token: str = Depends(oauth2_scheme)
+    token: str = Depends(oauth2_scheme),
+    db: AsyncSession = Depends(get_db),
 ):
 
     token_data = decode_token(token)
 
-    db = get_db()
-
-    try:
-
-        user = await db.users.find_one({
-            "_id": ObjectId(token_data["id"])
-        })
-
-    except InvalidId:
-
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid user ID"
-        )
+    user_id = UUID(token_data["id"])
+    result = await db.execute(select(User).where(User.id == user_id))
+    user = result.scalar_one_or_none()
 
     if not user:
 
@@ -103,7 +83,7 @@ async def get_current_user(
         )
 
     # Check active account
-    if not user.get("is_active", True):
+    if not user.is_active or user.is_blocked:
 
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -111,12 +91,12 @@ async def get_current_user(
         )
 
     return {
-        "id": str(user["_id"]),
-        "email": user.get("email"),
-        "full_name": user.get("full_name"),
-        "role": user.get("role", "user"),
-        "phone": user.get("phone"),
-        "avatar_url": user.get("avatar_url"),
+        "id": str(user.id),
+        "email": user.email,
+        "full_name": user.full_name,
+        "role": user.role,
+        "phone": user.phone,
+        "avatar_url": user.avatar_url,
     }
 
 
@@ -167,7 +147,8 @@ optional_oauth2_scheme = OAuth2PasswordBearer(
 
 
 async def get_optional_user(
-    token: str = Depends(optional_oauth2_scheme)
+    token: str = Depends(optional_oauth2_scheme),
+    db: AsyncSession = Depends(get_db),
 ):
 
     if not token:
@@ -177,20 +158,18 @@ async def get_optional_user(
 
         token_data = decode_token(token)
 
-        db = get_db()
-
-        user = await db.users.find_one({
-            "_id": ObjectId(token_data["id"])
-        })
+        user_id = UUID(token_data["id"])
+        result = await db.execute(select(User).where(User.id == user_id))
+        user = result.scalar_one_or_none()
 
         if not user:
             return None
 
         return {
-            "id": str(user["_id"]),
-            "email": user.get("email"),
-            "full_name": user.get("full_name"),
-            "role": user.get("role", "user"),
+            "id": str(user.id),
+            "email": user.email,
+            "full_name": user.full_name,
+            "role": user.role,
         }
 
     except Exception:

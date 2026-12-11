@@ -1,25 +1,12 @@
-from app.models.activity_model import activity_log_structure
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.database import get_db
+from app.models.sql_models import ActivityLog
 
 
 async def create_activity_log(
-
+    db: AsyncSession,
     user_email,
-
     action,
-
     role
 ):
-
-    db = get_db()
-
-    activity = activity_log_structure(
-        user_email,
-        action,
-        role
-    )
-
-    await db.activity_logs.insert_one(
-        activity
-    )
+    db.add(ActivityLog(user_email=user_email, action=action, role=role))
